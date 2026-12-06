@@ -1,3 +1,8 @@
+String htmlText(String value) {
+    return (value ?: 'Indisponible').replace('&', '&amp;').replace('<', '&lt;')
+        .replace('>', '&gt;').replace('"', '&quot;').replace("'", '&#39;')
+}
+
 pipeline {
     agent { label 'campus-vm' }
     options { disableConcurrentBuilds() }
@@ -17,6 +22,11 @@ pipeline {
                 dir('frontend') {
                     sh 'npm ci && npm test -- --watch=false && npm run build'
                 }
+            }
+            post {
+                success { script { env.ANGULAR_RESULT = 'Réussi' } }
+                failure { script { env.ANGULAR_RESULT = 'Échec' } }
+                aborted { script { env.ANGULAR_RESULT = 'Interrompu' } }
             }
         }
         stage('Tests et compilation NestJS') {
@@ -42,6 +52,11 @@ npm run build
 '''
                 }
             }
+            post {
+                success { script { env.NESTJS_RESULT = 'Réussi' } }
+                failure { script { env.NESTJS_RESULT = 'Échec' } }
+                aborted { script { env.NESTJS_RESULT = 'Interrompu' } }
+            }
         }
         stage('Déploiement et contrôle de santé') {
             steps {
@@ -60,18 +75,42 @@ docker compose -p "${CAMPUS_COMPOSE_PROJECT:-docker}" --env-file "$CAMPUS_ENV_FI
 curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 3 "$CAMPUS_HEALTH_URL"
 '''
             }
+            post {
+                success { script { env.DEPLOY_RESULT = 'Réussi' } }
+                failure { script { env.DEPLOY_RESULT = 'Échec' } }
+                aborted { script { env.DEPLOY_RESULT = 'Interrompu' } }
+            }
         }
     }
     post {
         always {
-            emailext to: env.CAMPUS_REPORT_TO,
-                subject: "[Campus Lost & Found] ${currentBuild.currentResult} • build #${env.BUILD_NUMBER}",
-                body: """Résultat : ${currentBuild.currentResult}
-Branche : ${env.GIT_BRANCH ?: 'indisponible'}
-Commit : ${env.COMMIT_REPORT ?: 'indisponible'}
-SHA : ${env.REVISION ?: 'indisponible'}
-Étapes et journaux : ${env.BUILD_URL}
-"""
+            script {
+                def result = currentBuild.currentResult
+                def headings = [SUCCESS: 'Déploiement réussi', FAILURE: 'Échec du build',
+                                ABORTED: 'Build interrompu', UNSTABLE: 'Build instable']
+                def heading = headings[result] ?: result
+                def color = result == 'SUCCESS' ? '#176642' : (result == 'FAILURE' ? '#a32929' : '#735516')
+                def stages = [
+                    'Tests et compilation Angular': env.ANGULAR_RESULT,
+                    'Tests et compilation NestJS': env.NESTJS_RESULT,
+                    'Déploiement et contrôle de santé': env.DEPLOY_RESULT
+                ]
+                def rows = stages.collect { name, status ->
+                    "<tr><td style='padding:6px 12px 6px 0'>${name}</td><td><strong>${status ?: 'Non exécuté ou sans résultat'}</strong></td></tr>"
+                }.join('')
+                emailext to: env.CAMPUS_REPORT_TO, mimeType: 'text/html',
+                    subject: "[Campus Lost & Found] ${heading} • build #${env.BUILD_NUMBER}",
+                    body: """<!doctype html><html lang="fr"><body style="font:16px Arial,sans-serif;color:#172d39">
+<div style="max-width:600px;margin:auto;padding:20px;border-top:5px solid ${color}">
+<p>Campus Lost &amp; Found · Build #${env.BUILD_NUMBER}</p>
+<h2 style="color:${color}">${htmlText(heading)}</h2>
+<p><strong>Branche</strong> · ${htmlText(env.GIT_BRANCH)}<br>
+<strong>Commit</strong> · ${htmlText(env.COMMIT_REPORT)}<br>
+<strong>SHA</strong> · ${htmlText(env.REVISION)}</p>
+<table style="border-collapse:collapse"><tr><th align="left">Étape</th><th align="left">Résultat</th></tr>${rows}</table>
+<p><a style="display:inline-block;background:#173f56;color:white;padding:10px 16px;text-decoration:none" href="${htmlText(env.BUILD_URL)}console">Ouvrir les logs Jenkins</a></p>
+</div></body></html>"""
+            }
         }
     }
 }
